@@ -25,77 +25,31 @@ if not HAS_DARAJA:
     st.error("Setup error — please contact contact@aikungfu.dev")
     st.stop()
 
-try:
-        HAS_GEMINI = True
-except ImportError:
-    HAS_GEMINI = False
-
-# Gemini helper (same pattern as jibu/jumuia — free tier)
-import json, urllib.request
-
-def _get_api_key():
-    """Gemini key from secrets or env. Free at aistudio.google.com"""
-    try:
-        import streamlit as st
-        k = st.secrets.get("GOOGLE_API_KEY") or st.secrets.get("GEMINI_API_KEY")
-        if k: return k
-    except Exception: pass
-    return os.environ.get("GOOGLE_API_KEY") or os.environ.get("GEMINI_API_KEY", "")
-
-def _call_gemini(system: str, user: str, api_key: str) -> str:
-    _BASE = "https://generativelanguage.googleapis.com"
-    models = ["gemini-2.0-flash", "gemini-1.5-flash", "gemini-1.5-flash-8b"]
-    payload = {
-        "system_instruction": {"parts": [{"text": system}]},
-        "contents": [{"role": "user", "parts": [{"text": user}]}],
-        "generationConfig": {"maxOutputTokens": 600, "temperature": 0.2},
-    }
-    for model in models:
-        url = f"{_BASE}/v1beta/models/{model}:generateContent?key={api_key}"
-        req = urllib.request.Request(url, data=json.dumps(payload).encode(),
-              headers={"Content-Type": "application/json"}, method="POST")
-        try:
-            with urllib.request.urlopen(req, timeout=20) as r:
-                data = json.loads(r.read())
-            return data["candidates"][0]["content"]["parts"][0]["text"]
-        except urllib.error.HTTPError as e:
-            if e.code in (400, 404): continue
-            raise
-        except Exception: continue
-    raise RuntimeError("Gemini unavailable")
-
-try:
-    import anthropic
-    HAS_ANTHROPIC = True
-except ImportError:
-    HAS_ANTHROPIC = False
-
-HAS_AI = HAS_GEMINI or HAS_ANTHROPIC
+import llm_router  # standard-library model helper: Gemini, Anthropic or an OpenAI-compatible server
 
 st.title("🦁 DarajaAI — M-Pesa Transaction Intelligence")
 st.caption("Upload a Daraja transaction export. Fraud signals and analytics in under 60 seconds.")
 
 with st.sidebar:
     st.header("Settings")
-    ENV_KEY = os.getenv("GEMINI_API_KEY", "") or os.getenv("ANTHROPIC_API_KEY", "")
-    if ENV_KEY:
-        api_key = ENV_KEY
+    if llm_router.available_provider() != "none":
+        api_key = ""  # the operator configured a provider; llm_router reads it from the environment
         st.success("✅ AI queries ready")
-    elif HAS_AI:
+    else:
         st.markdown(
             "**Enable AI queries (optional):**\n\n"
             "Paste a **Gemini API key** (free at [aistudio.google.com](https://aistudio.google.com)) "
-            "or an **Anthropic key** (free at [console.anthropic.com](https://console.anthropic.com))."
+            "or an **Anthropic key** (from [console.anthropic.com](https://console.anthropic.com))."
         )
         api_key = st.text_input(
             "AI key (Gemini or Anthropic):",
             type="password",
             help="Gemini keys start with AIza. Anthropic keys start with sk-ant-. Never stored here."
         )
-    else:
-        api_key = ""
     st.divider()
-    st.caption("🔒 Your data stays local — transactions are never sent externally.")
+    st.caption("🔒 Fraud signals and charts are computed here; your file is not uploaded anywhere. "
+               "If you ask an AI question, only summary figures (totals, counts, date range, fraud-signal counts) "
+               "are sent to the AI provider — never phone numbers, transaction IDs or the transaction list.")
     st.caption("[GitHub](https://github.com/gabrielmahia/daraja-ai) · © 2026 Gabriel Mahia")
 
 uploaded = st.file_uploader("Upload Daraja CSV export", type=["csv"])
@@ -165,24 +119,17 @@ if uploaded:
                 st.dataframe(df.head(20))
 
         with tab3:
-            if not HAS_ANTHROPIC or not api_key:
-                st.info("Add an Anthropic API key in the sidebar to ask questions in plain language.")
-                st.caption("Example: *'Which customers sent over KES 50,000 this month?'*")
+            if not api_key and llm_router.available_provider() == "none":
+                st.info("Add a Gemini or Anthropic key in the sidebar to ask questions in plain language.")
+                st.caption("Example: *'What share of volume came through PayBill?'* "
+                           "The AI sees summary figures only, so it cannot list individual customers.")
             else:
                 q = st.text_input("Ask a question about this data:")
+                st.caption("AI answers are estimates from summary figures and can be wrong. Check against the data above.")
                 if q:
                     with st.spinner("Analysing..."):
                         try:
-                            if api_key.startswith("AIza") and HAS_GEMINI:
-                                # Gemini path
-                                summary = analyser.analytics_summary()
-                                report  = analyser.fraud_signals().summary()
-                                prompt  = f"M-Pesa transaction analytics:\n{summary}\n\nFraud signals:\n{report}\n\nQuestion: {q}\n\nAnswer concisely with KES figures."
-                                st.write(_call_gemini("You analyse M-Pesa transaction data. Answer concisely with KES figures.", prompt, api_key))
-                            else:
-                                # Anthropic path
-                                ans = analyser.ask(q, api_key=api_key)
-                                st.write(ans)
+                            st.write(analyser.ask(q, api_key=api_key))
                         except Exception:
                             st.error("Could not complete that query. Try rephrasing your question.")
 
